@@ -21,3 +21,37 @@ jobs:
       - run: npx --yes pnpm@11 install --frozen-lockfile
       - run: npm test
       - run: npm run build
+      - name: Verify the production HTTP routes
+        env:
+          OPEN_HIGGSFIELD_REST_TOKEN: test-only-Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          MCP_ENABLE_GENERATION: 'false'
+          MCP_PUBLIC_URL: https://app.example/mcp
+          MCP_OAUTH_ISSUER: https://issuer.example/
+          MCP_OAUTH_JWKS_URL: https://issuer.example/jwks
+          MCP_OWNER_SUB: validation
+        run: |
+          npm start -- --hostname 127.0.0.1 --port 3100 > /tmp/openhiggsfield-validation.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" || true' EXIT
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:3100/ > /dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 30 ]; then cat /tmp/openhiggsfield-validation.log; exit 1; fi
+            sleep 1
+          done
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          const root = "http://127.0.0.1:3100";
+          const models = await fetch(root + "/api/v1/models");
+          assert.equal(models.status, 401);
+          const authorized = await fetch(root + "/api/v1/models?surface=image", {
+            headers: { Authorization: "Bearer " + process.env.OPEN_HIGGSFIELD_REST_TOKEN },
+          });
+          assert.equal(authorized.status, 200);
+          assert.equal((await authorized.json()).models.length, 8);
+          const mcp = await fetch(root + "/mcp");
+          assert.equal(mcp.status, 401);
+          const metadata = await fetch(root + "/.well-known/oauth-protected-resource/mcp");
+          assert.equal(metadata.status, 200);
+          assert.equal((await metadata.json()).resource, process.env.MCP_PUBLIC_URL);
+          console.log("Production REST and MCP HTTP routes passed");
+          JS
