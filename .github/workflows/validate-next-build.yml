@@ -55,3 +55,25 @@ jobs:
           assert.equal((await metadata.json()).resource, process.env.MCP_PUBLIC_URL);
           console.log("Production REST and MCP HTTP routes passed");
           JS
+
+  public-production:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the public Vercel deployment
+        run: |
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          const root = "https://open-higgsfield-chi-two.vercel.app";
+          const request = (path) => fetch(root + path, { redirect: "error", signal: AbortSignal.timeout(15000) });
+          const [studio, catalog, mcp] = await Promise.all([request("/"), request("/api/v1/models"), request("/mcp")]);
+          console.log("Studio HTTP", studio.status);
+          console.log("REST catalog without credentials HTTP", catalog.status);
+          console.log("MCP without credentials HTTP", mcp.status);
+          assert.equal(studio.status, 200);
+          assert.match(await studio.text(), /OpenHiggsfield/i);
+          const rest = await catalog.json();
+          assert.ok((catalog.status === 503 && rest.error?.code === "rest_unavailable")
+            || (catalog.status === 401 && rest.error?.code === "unauthorized"));
+          assert.ok([401, 503].includes(mcp.status));
+          JS
